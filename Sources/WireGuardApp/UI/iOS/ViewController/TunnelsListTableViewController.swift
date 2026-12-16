@@ -738,26 +738,73 @@ extension TunnelsListTableViewController {
 }
 
 
+private func amneziaImportDebugLog(_ message: String) {
+    let line = "[\(Date())] \(message)\n"
+    let fm = FileManager.default
+    if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: "group.org.amnezia.awg") {
+        let url = group.appendingPathComponent("import-debug.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(line.data(using: .utf8) ?? Data())
+            handle.closeFile()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+
 extension TunnelsListTableViewController {
     func autoImportBundledPremiumKeyIfNeeded() {
-        guard !amneziaDidAutoImportBundledKey, let tunnelsManager = tunnelsManager,
-              let key = Bundle.main.object(forInfoDictionaryKey: "AmneziaPremiumKey") as? String,
-              key.hasPrefix("vpn://") else { return }
+        let defaults = UserDefaults.standard
+        let key = Bundle.main.object(forInfoDictionaryKey: "AmneziaPremiumKey") as? String
+        let bundledConfig = Bundle.main.object(forInfoDictionaryKey: "AmneziaPremiumConfig") as? String
+        amneziaImportDebugLog("autoImport called manager=\(tunnelsManager != nil) key=\(key?.count ?? -1) bundledConfig=\(bundledConfig?.count ?? -1) tunnels=\(tunnelsManager?.numberOfTunnels() ?? -1) doneFlag=\(defaults.bool(forKey: "amneziaAutoImportDone"))")
+        guard !amneziaDidAutoImportBundledKey, !defaults.bool(forKey: "amneziaAutoImportDone"),
+              let tunnelsManager = tunnelsManager else { return }
+        guard (key?.hasPrefix("vpn://") ?? false) || (bundledConfig?.isEmpty == false) else { return }
         amneziaDidAutoImportBundledKey = true
+        defaults.set(true, forKey: "amneziaAutoImportDone")
         if tunnelsManager.numberOfTunnels() > 0 {
+            amneziaImportDebugLog("skip: tunnels already exist")
             return
         }
+        let finishAdd: (TunnelConfiguration) -> Void = { tunnelConfiguration in
+            DispatchQueue.main.async {
+                amneziaImportDebugLog("adding tunnel name=\(tunnelConfiguration.name ?? "nil") peers=\(tunnelConfiguration.peers.count)")
+                tunnelsManager.add(tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { addResult in
+                    switch addResult {
+                    case .success(let tunnel):
+                        amneziaImportDebugLog("tunnel add OK, starting activation")
+                        tunnelsManager.startActivation(of: tunnel)
+                    case .failure(let error):
+                        let text = error.alertText
+                        amneziaImportDebugLog("tunnel add FAILED: \(text.title) | \(text.message)")
+                        self.showAmneziaPremiumError("Ошибка создания туннеля: \(text.title): \(text.message)")
+                    }
+                }
+            }
+        }
+        if let bundledConfig = bundledConfig, !bundledConfig.isEmpty {
+            do {
+                let config = try TunnelConfiguration(fromWgQuickConfig: bundledConfig, called: "Amnezia Premium")
+                amneziaImportDebugLog("parsed bundled config OK")
+                finishAdd(config)
+            } catch {
+                amneziaImportDebugLog("bundled config parse FAILED: \(error)")
+                self.showAmneziaPremiumError("Ошибка разбора конфигурации: \(error)")
+            }
+            return
+        }
+        guard let key = key else { return }
         AmneziaPremiumImporter.fetchTunnelConfiguration(from: key) { result in
             DispatchQueue.main.async {
                 switch result {
                 case .success(let tunnelConfiguration):
-                    tunnelsManager.add(tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { addResult in
-                        if case .success(let tunnel) = addResult {
-                            tunnelsManager.startActivation(of: tunnel)
-                        }
-                    }
-                case .failure:
-                    break
+                    amneziaImportDebugLog("fetch config OK")
+                    finishAdd(tunnelConfiguration)
+                case .failure(let error):
+                    amneziaImportDebugLog("fetch config FAILED: \(error.localizedDescription)")
+                    self.showAmneziaPremiumError("Ошибка получения подписки: \(error.localizedDescription)")
                 }
             }
         }
