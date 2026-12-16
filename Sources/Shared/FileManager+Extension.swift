@@ -35,6 +35,12 @@ extension FileManager {
         return sharedFolderURL?.appendingPathComponent("last-error.txt")
     }
 
+    /// Shared marker written by the tunnel extension once the first handshake is observed.
+    /// Used on iOS 12 where `sendProviderMessage` runtime statistics are not available.
+    static var handshakeMarkerFileURL: URL? {
+        return sharedFolderURL?.appendingPathComponent("handshake-ts.txt")
+    }
+
     static var loginHelperTimestampURL: URL? {
         return sharedFolderURL?.appendingPathComponent("login-helper-timestamp.bin")
     }

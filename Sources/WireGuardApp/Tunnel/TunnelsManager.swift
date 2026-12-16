@@ -1063,6 +1063,9 @@ extension NETunnelProviderManager {
 
             handshakeCompletion = completion
             handshakeState = .waiting
+            if let markerURL = FileManager.handshakeMarkerFileURL {
+                _ = FileManager.deleteFile(at: markerURL)
+            }
             handshakeCutoffDate = connectedAt.addingTimeInterval(-HandshakeConstants.acceptanceSkew)
             wg_log(
                 .debug,
@@ -1094,6 +1097,23 @@ extension NETunnelProviderManager {
             guard handshakeState == .waiting else { return }
             guard !handshakePollInFlight else { return }
             handshakePollInFlight = true
+
+            if let markerURL = FileManager.handshakeMarkerFileURL,
+               let markerString = try? String(contentsOf: markerURL, encoding: .utf8),
+               let markerTimestamp = TimeInterval(
+                   markerString.trimmingCharacters(in: .whitespacesAndNewlines)),
+               let cutoffDate = handshakeCutoffDate,
+               markerTimestamp >= cutoffDate.timeIntervalSince1970
+            {
+                handshakePollInFlight = false
+                wg_log(
+                    .debug,
+                    message:
+                        "Handshake marker fresh: ts=\(markerTimestamp) cutoff=\(cutoffDate.timeIntervalSince1970)"
+                )
+                finishHandshakeWaiting(result: .success(Date()))
+                return
+            }
 
             getRuntimeTunnelConfiguration { [weak self] runtimeConfiguration in
                 DispatchQueue.main.async {

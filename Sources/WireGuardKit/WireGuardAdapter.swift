@@ -547,6 +547,15 @@ public class WireGuardAdapter {
         return max(0, self.unsatisfiedGracePeriodAfterNetworkSettings - elapsed)
     }
 
+    /// Polled by the packet tunnel provider so a handshake is noticed even when no
+    /// network path update event follows it (required on iOS 12).
+    public func observeHandshakeStatus() {
+        workQueue.async {
+            guard case .started(let handle, _) = self.state else { return }
+            self.updateEverHadHandshake(handle: handle)
+        }
+    }
+
     private func updateEverHadHandshake(handle: Int32) {
         guard !self.everHadHandshake else { return }
         guard let settings = wgGetConfig(handle) else { return }
@@ -559,6 +568,20 @@ public class WireGuardAdapter {
             if let value = Int64(valueString), value > 0 {
                 self.everHadHandshake = true
                 self.logHandler(.verbose, "Observed first handshake at last_handshake_time_sec=\(value)")
+                if let groupURL = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: "group.org.amnezia.awg")
+                {
+                    let markerURL = groupURL.appendingPathComponent("handshake-ts.txt")
+                    let timestamp = String(Date().timeIntervalSince1970)
+                    do {
+                        try timestamp.write(to: markerURL, atomically: true, encoding: .utf8)
+                        self.logHandler(.verbose, "Wrote handshake marker to \(markerURL.lastPathComponent)")
+                    } catch {
+                        self.logHandler(.error, "Failed to write handshake marker: \(error.localizedDescription)")
+                    }
+                } else {
+                    self.logHandler(.error, "Handshake marker URL unavailable")
+                }
                 break
             }
         }

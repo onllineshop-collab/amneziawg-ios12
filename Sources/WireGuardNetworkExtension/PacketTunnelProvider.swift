@@ -13,6 +13,24 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }()
 
+    private var handshakePollTimer: DispatchSourceTimer?
+
+    private func startHandshakePolling() {
+        stopHandshakePolling()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+        timer.setEventHandler { [weak self] in
+            self?.adapter.observeHandshakeStatus()
+        }
+        timer.resume()
+        handshakePollTimer = timer
+    }
+
+    private func stopHandshakePolling() {
+        handshakePollTimer?.cancel()
+        handshakePollTimer = nil
+    }
+
 
     private func logAppGroupInfo() {
         let appGroupId = FileManager.appGroupId ?? "nil"
@@ -88,6 +106,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
                 wg_log(.info, message: "Tunnel interface is \(interfaceName)")
 
+                if let markerURL = FileManager.handshakeMarkerFileURL {
+                    _ = FileManager.deleteFile(at: markerURL)
+                }
+                self.startHandshakePolling()
                 completionHandler(nil)
                 return
             }
@@ -125,6 +147,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     override func
     stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         wg_log(.info, message: "Stopping tunnel, reason=\(reason.rawValue) (\(reason))")
+        stopHandshakePolling()
 
         adapter.stop { error in
             ErrorNotifier.removeLastErrorFile()
