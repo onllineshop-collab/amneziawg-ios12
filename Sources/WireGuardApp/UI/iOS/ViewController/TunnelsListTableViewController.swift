@@ -39,6 +39,10 @@ class TunnelsListTableViewController: UIViewController {
         return busyIndicator
     }()
 
+    private lazy var amneziaCountryButton: UIBarButtonItem = {
+        return UIBarButtonItem(title: "🌍 Страна", style: .plain, target: self, action: #selector(amneziaCountryButtonTapped))
+    }()
+
     var detailDisplayedTunnel: TunnelContainer?
     var tableState: TableState = .normal {
         didSet {
@@ -89,12 +93,14 @@ class TunnelsListTableViewController: UIViewController {
 
         tableState = .normal
         restorationIdentifier = "TunnelsListVC"
+        updateAmneziaCountryButtonTitle()
     }
 
     func handleTableStateChange() {
         switch tableState {
         case .normal:
-            navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addButtonTapped(sender:)))
+            let addButton = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(addButtonTapped(sender:)))
+            navigationItem.rightBarButtonItems = [addButton, amneziaCountryButton]
             navigationItem.leftBarButtonItem = UIBarButtonItem(title: tr("tunnelsListSettingsButtonTitle"), style: .plain, target: self, action: #selector(settingsButtonTapped(sender:)))
         case .rowSwiped:
             navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(doneButtonTapped))
@@ -422,6 +428,115 @@ extension TunnelsListTableViewController: TunnelsManagerListDelegate {
             }
         }
     }
+
+    // MARK: - Amnezia Premium country switcher
+
+    func updateAmneziaCountryButtonTitle() {
+        if let country = AmneziaPremiumStore.selectedCountry() {
+            amneziaCountryButton.title = "🌍 \(country.name)"
+        } else {
+            amneziaCountryButton.title = "🌍 Страна"
+        }
+    }
+
+    @objc func amneziaCountryButtonTapped() {
+        guard let tunnelsManager = tunnelsManager else { return }
+        guard let key = AmneziaPremiumStore.premiumKey else {
+            presentAmneziaPremiumKeyPrompt()
+            return
+        }
+        let countries = AmneziaPremiumStore.countries()
+        if countries.isEmpty {
+            let progress = UIAlertController(title: "Amnezia Premium", message: "Загрузка списка стран…", preferredStyle: .alert)
+            present(progress, animated: true)
+            let selectedCode = AmneziaPremiumStore.selectedCountry()?.code
+            AmneziaPremiumImporter.fetchTunnelConfiguration(from: key, serverCountryCode: selectedCode) { [weak self] result in
+                progress.dismiss(animated: true) {
+                    guard let self = self else { return }
+                    switch result {
+                    case .success(let fetched):
+                        AmneziaPremiumStore.save(from: fetched)
+                        self.updateAmneziaCountryButtonTitle()
+                        self.presentAmneziaCountryPicker(countries: fetched.countries, key: key, tunnelsManager: tunnelsManager)
+                    case .failure(let error):
+                        amneziaImportDebugLog("countries fetch FAILED: \(error.localizedDescription)")
+                        self.showAmneziaPremiumError(error.localizedDescription)
+                    }
+                }
+            }
+            return
+        }
+        presentAmneziaCountryPicker(countries: countries, key: key, tunnelsManager: tunnelsManager)
+    }
+
+    private func presentAmneziaCountryPicker(countries: [AmneziaPremiumCountry], key: String, tunnelsManager: TunnelsManager) {
+        guard !countries.isEmpty else {
+            showAmneziaPremiumError("Список стран пуст. Обновите подписку Amnezia Premium.")
+            return
+        }
+        let selectedCode = AmneziaPremiumStore.selectedCountry()?.code
+        let picker = AmneziaCountryPickerController(countries: countries, selectedCode: selectedCode) { [weak self] country in
+            guard let self = self else { return }
+            self.dismiss(animated: true) {
+                self.applyAmneziaCountry(country, key: key, tunnelsManager: tunnelsManager)
+            }
+        }
+        let nav = UINavigationController(rootViewController: picker)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func applyAmneziaCountry(_ country: AmneziaPremiumCountry, key: String, tunnelsManager: TunnelsManager) {
+        amneziaImportDebugLog("country switch requested: \(country.code) \(country.name)")
+        let progress = UIAlertController(title: "Amnezia Premium", message: "Получение конфигурации: \(country.name)…", preferredStyle: .alert)
+        present(progress, animated: true)
+        AmneziaPremiumImporter.fetchTunnelConfiguration(from: key, serverCountryCode: country.code) { [weak self] result in
+            progress.dismiss(animated: true) {
+                guard let self = self else { return }
+                switch result {
+                case .success(let fetched):
+                    let tunnelConfiguration = fetched.tunnelConfiguration
+                    amneziaImportDebugLog("country switch fetch OK: name=\(tunnelConfiguration.name ?? "nil") peers=\(tunnelConfiguration.peers.count) countries=\(fetched.countries.count) selected=\(fetched.selectedCountryName ?? "?")")
+                    AmneziaPremiumStore.save(from: fetched)
+                    self.updateAmneziaCountryButtonTitle()
+                    self.applyAmneziaTunnelConfiguration(tunnelConfiguration, tunnelsManager: tunnelsManager)
+                case .failure(let error):
+                    amneziaImportDebugLog("country switch fetch FAILED: \(error.localizedDescription)")
+                    self.showAmneziaPremiumError(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func applyAmneziaTunnelConfiguration(_ tunnelConfiguration: TunnelConfiguration, tunnelsManager: TunnelsManager) {
+        let targetName = tunnelConfiguration.name ?? "Amnezia Premium"
+        guard let tunnel = tunnelsManager.firstTunnel(named: targetName) else {
+            tunnelsManager.add(tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { [weak self] addResult in
+                switch addResult {
+                case .success(let tunnel):
+                    amneziaImportDebugLog("country switch add OK, starting activation")
+                    tunnelsManager.startActivation(of: tunnel)
+                case .failure(let error):
+                    let text = error.alertText
+                    amneziaImportDebugLog("country switch add FAILED: \(text.title) | \(text.message)")
+                    self?.showAmneziaPremiumError("Ошибка создания туннеля: \(text.title): \(text.message)")
+                }
+            }
+            return
+        }
+        tunnelsManager.modify(tunnel: tunnel, tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { [weak self] error in
+            if let error = error {
+                let text = error.alertText
+                amneziaImportDebugLog("country switch modify FAILED: \(text.title) | \(text.message)")
+                self?.showAmneziaPremiumError("Ошибка обновления туннеля: \(text.title): \(text.message)")
+            } else {
+                amneziaImportDebugLog("country switch modify OK, tunnel status=\(tunnel.status.rawValue)")
+                if tunnel.status == .inactive {
+                    tunnelsManager.startActivation(of: tunnel)
+                }
+            }
+        }
+    }
 }
 
 extension UISplitViewController {
@@ -519,19 +634,115 @@ private struct AmneziaGatewayError: LocalizedError {
     var errorDescription: String? { return message }
 }
 
+private struct AmneziaPremiumCountry: Codable, Equatable {
+    let code: String
+    let name: String
+}
+
+private struct AmneziaPremiumFetchResult {
+    let tunnelConfiguration: TunnelConfiguration
+    let countries: [AmneziaPremiumCountry]
+    let selectedCountryCode: String?
+    let selectedCountryName: String?
+}
+
+private enum AmneziaPremiumStore {
+    private static let keyDefaultsKey = "amneziaPremiumStoredKey"
+    private static let countriesDefaultsKey = "amneziaPremiumCountries"
+    private static let countryCodeDefaultsKey = "amneziaPremiumSelectedCountryCode"
+    private static let countryNameDefaultsKey = "amneziaPremiumSelectedCountryName"
+
+    private static let infoKeyName = "AmneziaPremiumKey"
+    private static let infoCountriesName = "AmneziaPremiumCountries"
+    private static let infoCountryCodeName = "AmneziaPremiumCountryCode"
+    private static let infoCountryNameName = "AmneziaPremiumCountryName"
+
+    static var premiumKey: String? {
+        if let bundled = Bundle.main.object(forInfoDictionaryKey: infoKeyName) as? String,
+           bundled.hasPrefix("vpn://") {
+            return bundled
+        }
+        if let stored = UserDefaults.standard.string(forKey: keyDefaultsKey),
+           stored.hasPrefix("vpn://") {
+            return stored
+        }
+        return nil
+    }
+
+    static func saveKey(_ key: String) {
+        UserDefaults.standard.set(key, forKey: keyDefaultsKey)
+    }
+
+    static func countries() -> [AmneziaPremiumCountry] {
+        if let data = UserDefaults.standard.data(forKey: countriesDefaultsKey),
+           let list = try? JSONDecoder().decode([AmneziaPremiumCountry].self, from: data),
+           !list.isEmpty {
+            return list
+        }
+        if let json = Bundle.main.object(forInfoDictionaryKey: infoCountriesName) as? String,
+           let data = json.data(using: .utf8),
+           let list = try? JSONDecoder().decode([AmneziaPremiumCountry].self, from: data),
+           !list.isEmpty {
+            return list
+        }
+        return []
+    }
+
+    static func selectedCountry() -> AmneziaPremiumCountry? {
+        let defaults = UserDefaults.standard
+        if let code = defaults.string(forKey: countryCodeDefaultsKey), !code.isEmpty {
+            let name = defaults.string(forKey: countryNameDefaultsKey) ?? code
+            return AmneziaPremiumCountry(code: code, name: name)
+        }
+        if let code = Bundle.main.object(forInfoDictionaryKey: infoCountryCodeName) as? String, !code.isEmpty {
+            let name = (Bundle.main.object(forInfoDictionaryKey: infoCountryNameName) as? String) ?? code
+            return AmneziaPremiumCountry(code: code, name: name)
+        }
+        return nil
+    }
+
+    static func saveSelection(country: AmneziaPremiumCountry?, countries: [AmneziaPremiumCountry]) {
+        let defaults = UserDefaults.standard
+        if !countries.isEmpty, let data = try? JSONEncoder().encode(countries) {
+            defaults.set(data, forKey: countriesDefaultsKey)
+        }
+        if let country = country {
+            defaults.set(country.code, forKey: countryCodeDefaultsKey)
+            defaults.set(country.name, forKey: countryNameDefaultsKey)
+        }
+    }
+
+    static func save(from result: AmneziaPremiumFetchResult) {
+        var selected: AmneziaPremiumCountry?
+        if let name = result.selectedCountryName, !name.isEmpty {
+            let code = result.selectedCountryCode ?? ""
+            if !code.isEmpty {
+                selected = AmneziaPremiumCountry(code: code, name: name)
+            }
+        } else if let code = result.selectedCountryCode, !code.isEmpty {
+            let name = result.countries.first(where: { $0.code == code })?.name ?? code
+            selected = AmneziaPremiumCountry(code: code, name: name)
+        }
+        saveSelection(country: selected, countries: result.countries)
+    }
+}
+
 private final class AmneziaPremiumImporter {
-    static func fetchTunnelConfiguration(from key: String, completion: @escaping (Result<TunnelConfiguration, Error>) -> Void) {
+    static func fetchTunnelConfiguration(
+        from key: String, serverCountryCode: String? = nil,
+        completion: @escaping (Result<AmneziaPremiumFetchResult, Error>) -> Void
+    ) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let tunnel = try fetchSynchronously(key: key)
-                DispatchQueue.main.async { completion(.success(tunnel)) }
+                let result = try fetchSynchronously(key: key, serverCountryCode: serverCountryCode)
+                DispatchQueue.main.async { completion(.success(result)) }
             } catch {
                 DispatchQueue.main.async { completion(.failure(error)) }
             }
         }
     }
 
-    private static func fetchSynchronously(key: String) throws -> TunnelConfiguration {
+    private static func fetchSynchronously(key: String, serverCountryCode: String?) throws -> AmneziaPremiumFetchResult {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("vpn://"), let subData = amneziaDecodeVpnKey(trimmed),
               let subscription = amneziaJSONObject(subData),
@@ -550,7 +761,7 @@ private final class AmneziaPremiumImporter {
         }
         let privateKey = PrivateKey()
         let publicKey = privateKey.publicKey.base64Key
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "os_version": "ios",
             "app_version": "5.1.1.10",
             "cli_name": "AmneziaVPN",
@@ -562,6 +773,9 @@ private final class AmneziaPremiumImporter {
             "public_key": publicKey,
             "auth_data": authData
         ]
+        if let serverCountryCode = serverCountryCode, !serverCountryCode.isEmpty {
+            payload["server_country_code"] = serverCountryCode
+        }
         guard let payloadData = amneziaJSONData(payload) else {
             throw AmneziaGatewayError(message: "Не удалось подготовить запрос")
         }
@@ -653,6 +867,20 @@ private final class AmneziaPremiumImporter {
               let containers = serverJSON["containers"] as? [[String: Any]] else {
             throw AmneziaGatewayError(message: "Не удалось разобрать конфигурацию сервера")
         }
+        let responseApiConfig = serverJSON["api_config"] as? [String: Any]
+        var countries = [AmneziaPremiumCountry]()
+        if let rawCountries = responseApiConfig?["available_countries"] as? [[String: Any]] {
+            for raw in rawCountries {
+                guard let code = raw["server_country_code"] as? String,
+                      let name = raw["server_country_name"] as? String else { continue }
+                if let protocols = raw["available_protocols"] as? [String], !protocols.contains("awg") {
+                    continue
+                }
+                countries.append(AmneziaPremiumCountry(code: code, name: name))
+            }
+        }
+        let selectedCountryCode = responseApiConfig?["server_country_code"] as? String
+        let selectedCountryName = responseApiConfig?["server_country_name"] as? String
         var wgQuickConfig: String?
         let serverName = (serverJSON["name"] as? String) ?? "Amnezia Premium"
         for container in containers {
@@ -678,10 +906,60 @@ private final class AmneziaPremiumImporter {
             throw AmneziaGatewayError(message: "Не удалось подставить ключ клиента")
         }
         do {
-            return try TunnelConfiguration(fromWgQuickConfig: config, called: serverName)
+            let tunnelConfiguration = try TunnelConfiguration(fromWgQuickConfig: config, called: serverName)
+            return AmneziaPremiumFetchResult(
+                tunnelConfiguration: tunnelConfiguration,
+                countries: countries,
+                selectedCountryCode: selectedCountryCode,
+                selectedCountryName: selectedCountryName)
         } catch {
             throw AmneziaGatewayError(message: "Ошибка разбора конфигурации AmneziaWG: \(error)")
         }
+    }
+}
+
+private final class AmneziaCountryPickerController: UITableViewController {
+    private let countries: [AmneziaPremiumCountry]
+    private let selectedCode: String?
+    private let onSelect: (AmneziaPremiumCountry) -> Void
+
+    init(countries: [AmneziaPremiumCountry], selectedCode: String?, onSelect: @escaping (AmneziaPremiumCountry) -> Void) {
+        self.countries = countries.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        self.selectedCode = selectedCode
+        self.onSelect = onSelect
+        super.init(style: .plain)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Страна сервера"
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "country")
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Отмена", style: .plain, target: self, action: #selector(cancelTapped))
+    }
+
+    @objc private func cancelTapped() {
+        dismiss(animated: true)
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return countries.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "country", for: indexPath)
+        let country = countries[indexPath.row]
+        cell.textLabel?.text = country.name
+        cell.accessoryType = (country.code == selectedCode) ? .checkmark : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        onSelect(countries[indexPath.row])
     }
 }
 
@@ -709,7 +987,11 @@ extension TunnelsListTableViewController {
             AmneziaPremiumImporter.fetchTunnelConfiguration(from: key) { result in
                 progress.dismiss(animated: true) {
                     switch result {
-                    case .success(let tunnelConfiguration):
+                    case .success(let fetched):
+                        AmneziaPremiumStore.saveKey(key)
+                        AmneziaPremiumStore.save(from: fetched)
+                        self.updateAmneziaCountryButtonTitle()
+                        let tunnelConfiguration = fetched.tunnelConfiguration
                         tunnelsManager.add(tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { addResult in
                             switch addResult {
                             case .success(let tunnel):
@@ -799,9 +1081,11 @@ extension TunnelsListTableViewController {
         AmneziaPremiumImporter.fetchTunnelConfiguration(from: key) { result in
             DispatchQueue.main.async {
                 switch result {
-                case .success(let tunnelConfiguration):
-                    amneziaImportDebugLog("fetch config OK")
-                    finishAdd(tunnelConfiguration)
+                case .success(let fetched):
+                    AmneziaPremiumStore.save(from: fetched)
+                    self.updateAmneziaCountryButtonTitle()
+                    amneziaImportDebugLog("fetch config OK countries=\(fetched.countries.count) selected=\(fetched.selectedCountryName ?? "?")")
+                    finishAdd(fetched.tunnelConfiguration)
                 case .failure(let error):
                     amneziaImportDebugLog("fetch config FAILED: \(error.localizedDescription)")
                     self.showAmneziaPremiumError("Ошибка получения подписки: \(error.localizedDescription)")

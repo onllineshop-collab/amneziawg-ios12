@@ -575,6 +575,10 @@ class TunnelsManager {
         #endif
     }
 
+    func firstTunnel(named name: String) -> TunnelContainer? {
+        return tunnels.first(where: { $0.name == name }) ?? tunnels.first
+    }
+
     func startDeactivation(of tunnel: TunnelContainer) {
         tunnel.isAttemptingActivation = false
         guard tunnel.status != .inactive && tunnel.status != .deactivating else { return }
