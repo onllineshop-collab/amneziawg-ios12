@@ -31,6 +31,7 @@ $(GOROOT)/.prepared:
 	mkdir -p "$(GOROOT)"
 	rsync -a --delete --exclude=pkg/obj/go-build "$(REAL_GOROOT)/" "$(GOROOT)/"
 	cat goruntime-boottime-over-monotonic.diff | patch -p1 -f -N -r- -d "$(GOROOT)"
+	python3 "$(CURDIR)/patch_ios12_procyield.py" "$(GOROOT)"
 	touch "$@"
 
 define libwg-go-a
