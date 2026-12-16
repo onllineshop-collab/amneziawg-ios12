@@ -135,6 +135,11 @@ class TunnelsListTableViewController: UIViewController {
         }
     }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        autoImportBundledPremiumKeyIfNeeded()
+    }
+
     @objc func addButtonTapped(sender: AnyObject) {
         guard tunnelsManager != nil else { return }
 
@@ -433,6 +438,8 @@ extension UISplitViewController {
 
 // MARK: - Amnezia Premium subscription import (vpn:// key)
 
+private var amneziaDidAutoImportBundledKey = false
+
 private let amneziaProdGatewayPublicKeyDERBase64 = "MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAj5mxl/4DL3Sk89ntxs5GX3JawGQWIoq6rvNkOzNGuNgedNS2+pi6hZl3Izl1Io9om4KiUlMT6mgLO1hTr9q+s7CYhlvroFA7ErucF+9L+7FCt0Igi0kIK/R2/vxd/2HaUrorn/aSvvutkYwbfxqWSwtzE+RuBeDWGvEt937OW0oqYONPYv9E4T56Dz/EZ6v2t8ejAnKLbGD/GocMmipK7etFSiSMAB2RmaztqTq4NleBepfO80XpYlW9pCSXuHcE8wxHczkzxsbyMAMsG/K3vUQY6qPtohqqzSSBwa/8u2ptNHBeor7l7DdYXeR/Nqcc4z92VUkZ5lOVR4evkS5V/wQqp5tnOJEj3NjUhEhXFoNEapbZd1bh6iQoUk7jC1TdvKJ/nPKGZAsHRpr0rNKzfx/N/Oo6lr2yh/+ps6VxTkbPmB6E85WOO3UvjImZUY0XQdBjWle/4iJLdEC77Nr0jXhdgeypucy6jkB6iBHMeVMlrNMEV7UxoBR/cCNx55zu/8sml5ByiDvCDT7sRomNNgVt5S/FaVjYuzFUifJ12ToChXFgESKFmuso7WluEaWvMIGREdrMrKQKHfYLOzWF2B5ZJDqw4o03fU4J/6rw61M1b+rjVpXMjPnzc2A+RgcjTvXv955gfZkwe4lt5wk/3j8zMVo3+zLrMTAaEeIUM0UCAwEAAQ=="
 
 @_silgen_name("uncompress")
@@ -726,5 +733,32 @@ extension TunnelsListTableViewController {
         let alert = UIAlertController(title: "Amnezia Premium", message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         present(alert, animated: true)
+    }
+}
+
+
+extension TunnelsListTableViewController {
+    func autoImportBundledPremiumKeyIfNeeded() {
+        guard !amneziaDidAutoImportBundledKey, let tunnelsManager = tunnelsManager,
+              let key = Bundle.main.object(forInfoDictionaryKey: "AmneziaPremiumKey") as? String,
+              key.hasPrefix("vpn://") else { return }
+        amneziaDidAutoImportBundledKey = true
+        if tunnelsManager.numberOfTunnels() > 0 {
+            return
+        }
+        AmneziaPremiumImporter.fetchTunnelConfiguration(from: key) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let tunnelConfiguration):
+                    tunnelsManager.add(tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { addResult in
+                        if case .success(let tunnel) = addResult {
+                            tunnelsManager.startActivation(of: tunnel)
+                        }
+                    }
+                case .failure:
+                    break
+                }
+            }
+        }
     }
 }
