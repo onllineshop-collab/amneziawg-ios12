@@ -10,3 +10,5 @@
 #if TARGET_OS_OSX
 #include <libproc.h>
 #endif
+
+#include <CommonCrypto/CommonCrypto.h>

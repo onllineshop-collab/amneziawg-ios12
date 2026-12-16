@@ -4,6 +4,7 @@
 import UIKit
 import MobileCoreServices
 import UserNotifications
+import Security
 
 class TunnelsListTableViewController: UIViewController {
 
@@ -154,6 +155,13 @@ class TunnelsListTableViewController: UIViewController {
             }
         }
         alert.addAction(createFromScratchAction)
+
+        let amneziaPremiumAction = UIAlertAction(title: "Amnezia Premium (vpn://)", style: .default) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                self?.presentAmneziaPremiumKeyPrompt()
+            }
+        }
+        alert.addAction(amneziaPremiumAction)
 
         let cancelAction = UIAlertAction(title: tr("actionCancel"), style: .cancel)
         alert.addAction(cancelAction)
@@ -418,6 +426,253 @@ extension UISplitViewController {
             UIView.performWithoutAnimation {
                 showDetailViewController(viewController, sender: sender)
             }
+        }
+    }
+}
+
+
+// MARK: - Amnezia Premium subscription import (vpn:// key)
+
+private let amneziaProdGatewayPublicKeyDERBase64 = "MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAj5mxl/4DL3Sk89ntxs5GX3JawGQWIoq6rvNkOzNGuNgedNS2+pi6hZl3Izl1Io9om4KiUlMT6mgLO1hTr9q+s7CYhlvroFA7ErucF+9L+7FCt0Igi0kIK/R2/vxd/2HaUrorn/aSvvutkYwbfxqWSwtzE+RuBeDWGvEt937OW0oqYONPYv9E4T56Dz/EZ6v2t8ejAnKLbGD/GocMmipK7etFSiSMAB2RmaztqTq4NleBepfO80XpYlW9pCSXuHcE8wxHczkzxsbyMAMsG/K3vUQY6qPtohqqzSSBwa/8u2ptNHBeor7l7DdYXeR/Nqcc4z92VUkZ5lOVR4evkS5V/wQqp5tnOJEj3NjUhEhXFoNEapbZd1bh6iQoUk7jC1TdvKJ/nPKGZAsHRpr0rNKzfx/N/Oo6lr2yh/+ps6VxTkbPmB6E85WOO3UvjImZUY0XQdBjWle/4iJLdEC77Nr0jXhdgeypucy6jkB6iBHMeVMlrNMEV7UxoBR/cCNx55zu/8sml5ByiDvCDT7sRomNNgVt5S/FaVjYuzFUifJ12ToChXFgESKFmuso7WluEaWvMIGREdrMrKQKHfYLOzWF2B5ZJDqw4o03fU4J/6rw61M1b+rjVpXMjPnzc2A+RgcjTvXv955gfZkwe4lt5wk/3j8zMVo3+zLrMTAaEeIUM0UCAwEAAQ=="
+
+@_silgen_name("uncompress")
+private func amneziaZlibUncompress(_ dest: UnsafeMutablePointer<UInt8>?, _ destLen: UnsafeMutablePointer<UInt>?, _ source: UnsafePointer<UInt8>?, _ sourceLen: UInt) -> Int32
+
+private func amneziaRandomBytes(_ count: Int) -> Data {
+    var bytes = [UInt8](repeating: 0, count: count)
+    let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+    if status != errSecSuccess { return Data() }
+    return Data(bytes)
+}
+
+private func amneziaBase64URLDecode(_ input: String) -> Data? {
+    var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    s = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    while s.count % 4 != 0 { s.append("=") }
+    return Data(base64Encoded: s, options: [])
+}
+
+private func amneziaInflate(_ data: Data) -> Data? {
+    for capacity in [64 * 1024, 512 * 1024, 4 * 1024 * 1024] {
+        var out = [UInt8](repeating: 0, count: capacity)
+        var outLen = UInt(capacity)
+        let rc: Int32 = data.withUnsafeBytes { inPtr in
+            out.withUnsafeMutableBufferPointer { outPtr in
+                return amneziaZlibUncompress(outPtr.baseAddress, &outLen, inPtr.bindMemory(to: UInt8.self).baseAddress, UInt(data.count))
+            }
+        }
+        if rc == 0 {
+            return Data(out.prefix(Int(outLen)))
+        }
+    }
+    return nil
+}
+
+private func amneziaDecodeVpnKey(_ key: String) -> Data? {
+    var s = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.hasPrefix("vpn://") { s.removeFirst(6) }
+    guard let raw = amneziaBase64URLDecode(s) else { return nil }
+    if raw.count > 4 {
+        if let inflated = amneziaInflate(raw.subdata(in: 4..<raw.count)) { return inflated }
+    }
+    if let inflated = amneziaInflate(raw) { return inflated }
+    return raw
+}
+
+private func amneziaAESCrypt(_ operation: CCOperation, data: Data, key: Data, iv: Data) -> Data? {
+    let outCapacity = data.count + Int(kCCBlockSizeAES128)
+    var out = Data(count: outCapacity)
+    var outMoved = 0
+    let status: CCCryptorStatus = out.withUnsafeMutableBytes { outPtr in
+        data.withUnsafeBytes { inPtr in
+            key.withUnsafeBytes { keyPtr in
+                iv.withUnsafeBytes { ivPtr in
+                    return CCCrypt(operation, CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
+                                   keyPtr.baseAddress, key.count, ivPtr.baseAddress,
+                                   inPtr.baseAddress, data.count, outPtr.baseAddress, outCapacity, &outMoved)
+                }
+            }
+        }
+    }
+    if status != kCCSuccess { return nil }
+    return Data(out.prefix(outMoved))
+}
+
+private func amneziaJSONObject(_ data: Data) -> [String: Any]? {
+    return (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any]
+}
+
+private func amneziaJSONData(_ object: [String: Any]) -> Data? {
+    return try? JSONSerialization.data(withJSONObject: object, options: [])
+}
+
+private struct AmneziaGatewayError: LocalizedError {
+    let message: String
+    var errorDescription: String? { return message }
+}
+
+private final class AmneziaPremiumImporter {
+    static func fetchTunnelConfiguration(from key: String, completion: @escaping (Result<TunnelConfiguration, Error>) -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let tunnel = try fetchSynchronously(key: key)
+                DispatchQueue.main.async { completion(.success(tunnel)) }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }
+    }
+
+    private static func fetchSynchronously(key: String) throws -> TunnelConfiguration {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("vpn://"), let subData = amneziaDecodeVpnKey(trimmed),
+              let subscription = amneziaJSONObject(subData),
+              let apiConfig = subscription["api_config"] as? [String: Any],
+              let serviceType = apiConfig["service_type"] as? String,
+              let serviceProtocol = apiConfig["service_protocol"] as? String,
+              let country = apiConfig["user_country_code"] as? String,
+              let authData = subscription["auth_data"] as? [String: Any] else {
+            throw AmneziaGatewayError(message: "Неверный формат ключа Amnezia Premium")
+        }
+        if !serviceType.contains("premium") {
+            throw AmneziaGatewayError(message: "Ключ не является подпиской Amnezia Premium")
+        }
+        if serviceProtocol != "awg" {
+            throw AmneziaGatewayError(message: "В ключе указан протокол \(serviceProtocol); этот клиент пока поддерживает AmneziaWG (awg). Переключи протокол в Amnezia на AmneziaWG.")
+        }
+        let privateKey = PrivateKey()
+        let publicKey = privateKey.publicKey.base64Key
+        let payload: [String: Any] = [
+            "os_version": "ios",
+            "app_version": "5.1.1.10",
+            "cli_name": "AmneziaVPN",
+            "app_language": "ru",
+            "installation_uuid": UUID().uuidString.lowercased(),
+            "user_country_code": country,
+            "service_type": serviceType,
+            "service_protocol": serviceProtocol,
+            "public_key": publicKey,
+            "auth_data": authData
+        ]
+        guard let payloadData = amneziaJSONData(payload) else {
+            throw AmneziaGatewayError(message: "Не удалось подготовить запрос")
+        }
+        let aesKey = amneziaRandomBytes(32)
+        let aesIV = amneziaRandomBytes(32)
+        let aesSalt = amneziaRandomBytes(8)
+        guard aesKey.count == 32, aesIV.count == 32, aesSalt.count == 8 else {
+            throw AmneziaGatewayError(message: "Ошибка генерации случайных данных")
+        }
+        let keysObject: [String: Any] = [
+            "aes_key": aesKey.base64EncodedString(),
+            "aes_iv": aesIV.base64EncodedString(),
+            "aes_salt": aesSalt.base64EncodedString()
+        ]
+        guard let keysJSON = amneziaJSONData(keysObject),
+              let der = Data(base64Encoded: amneziaProdGatewayPublicKeyDERBase64) else {
+            throw AmneziaGatewayError(message: "Ошибка ключа шлюза")
+        }
+        var secError: Unmanaged<CFError>?
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic
+        ]
+        guard let pubKey = SecKeyCreateWithData(der as CFData, attrs as CFDictionary, &secError) else {
+            throw AmneziaGatewayError(message: "Не удалось загрузить ключ шлюза")
+        }
+        guard let encryptedKeysCF = SecKeyCreateEncryptedData(pubKey, .rsaEncryptionPKCS1, keysJSON as CFData, &secError) else {
+            throw AmneziaGatewayError(message: "Ошибка шифрования запроса")
+        }
+        let encryptedKeys = encryptedKeysCF as Data
+        guard let encryptedPayload = amneziaAESCrypt(CCOperation(kCCEncrypt), data: payloadData, key: aesKey, iv: aesIV) else {
+            throw AmneziaGatewayError(message: "Ошибка шифрования данных")
+        }
+        let bodyObject: [String: Any] = [
+            "key_payload": encryptedKeys.base64EncodedString(),
+            "api_payload": encryptedPayload.base64EncodedString()
+        ]
+        guard let body = amneziaJSONData(bodyObject) else {
+            throw AmneziaGatewayError(message: "Ошибка сборки запроса")
+        }
+        let url = URL(string: "http://gw.amnezia.org:80/v1/config")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(UUID().uuidString, forHTTPHeaderField: "X-Client-Request-ID")
+        request.setValue("AmneziaVPN/5.1.1.10", forHTTPHeaderField: "User-Agent")
+        request.httpBody = body
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var responseData: Data?
+        var responseError: Error?
+        var statusCode = 0
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: request) { data, response, error in
+            responseData = data
+            responseError = error
+            if let http = response as? HTTPURLResponse { statusCode = http.statusCode }
+            semaphore.signal()
+        }
+        task.resume()
+        if semaphore.wait(timeout: .now() + 25) == .timedOut {
+            task.cancel()
+            session.invalidateAndCancel()
+            throw AmneziaGatewayError(message: "Шлюз Amnezia не отвечает (таймаут)")
+        }
+        session.finishTasksAndInvalidate()
+        if let error = responseError {
+            throw AmneziaGatewayError(message: "Ошибка сети: \(error.localizedDescription)")
+        }
+        guard let rawResponse = responseData, !rawResponse.isEmpty else {
+            throw AmneziaGatewayError(message: "Пустой ответ шлюза (HTTP \(statusCode))")
+        }
+        guard let decrypted = amneziaAESCrypt(CCOperation(kCCDecrypt), data: rawResponse, key: aesKey, iv: aesIV),
+              let gatewayJSON = amneziaJSONObject(decrypted) else {
+            throw AmneziaGatewayError(message: "Не удалось расшифровать ответ шлюза (HTTP \(statusCode))")
+        }
+        let httpStatus = (gatewayJSON["http_status"] as? NSNumber)?.intValue ?? statusCode
+        if httpStatus >= 400 {
+            let msg = (gatewayJSON["message"] as? String) ?? "Ошибка шлюза (\(httpStatus))"
+            throw AmneziaGatewayError(message: msg)
+        }
+        guard let configKey = gatewayJSON["config"] as? String, !configKey.isEmpty else {
+            let msg = (gatewayJSON["message"] as? String) ?? "Шлюз не вернул конфигурацию подписки"
+            throw AmneziaGatewayError(message: msg)
+        }
+        guard let serverData = amneziaDecodeVpnKey(configKey),
+              let serverJSON = amneziaJSONObject(serverData),
+              let containers = serverJSON["containers"] as? [[String: Any]] else {
+            throw AmneziaGatewayError(message: "Не удалось разобрать конфигурацию сервера")
+        }
+        var wgQuickConfig: String?
+        let serverName = (serverJSON["name"] as? String) ?? "Amnezia Premium"
+        for container in containers {
+            guard let awg = container["awg"] as? [String: Any] else { continue }
+            if let lastConfigString = awg["last_config"] as? String,
+               let lastData = lastConfigString.data(using: .utf8),
+               let lastJSON = amneziaJSONObject(lastData),
+               let config = lastJSON["config"] as? String {
+                wgQuickConfig = config
+                break
+            }
+            if let lastJSON = awg["last_config"] as? [String: Any],
+               let config = lastJSON["config"] as? String {
+                wgQuickConfig = config
+                break
+            }
+        }
+        guard var config = wgQuickConfig else {
+            throw AmneziaGatewayError(message: "В ответе подписки нет AmneziaWG-конфигурации")
+        }
+        config = config.replacingOccurrences(of: "$WIREGUARD_CLIENT_PRIVATE_KEY", with: privateKey.base64Key)
+        if config.contains("$WIREGUARD_CLIENT_PRIVATE_KEY") {
+            throw AmneziaGatewayError(message: "Не удалось подставить ключ клиента")
+        }
+        do {
+            return try TunnelConfiguration(fromWgQuickConfig: config, called: serverName)
+        } catch {
+            throw AmneziaGatewayError(message: "Ошибка разбора конфигурации AmneziaWG: \(error)")
         }
     }
 }

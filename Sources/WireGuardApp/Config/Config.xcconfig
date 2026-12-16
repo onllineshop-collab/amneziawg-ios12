@@ -1,2 +1,4 @@
 #include "Version.xcconfig"
 #include "Developer.xcconfig"
+
+OTHER_LDFLAGS = $(inherited) -lz
