@@ -126,6 +126,7 @@ class TunnelsListTableViewController: UIViewController {
 
         busyIndicator.stopAnimating()
         tableView.reloadData()
+        autoImportBundledPremiumKeyIfNeeded()
         centeredAddButton.isHidden = tunnelsManager.numberOfTunnels() > 0
     }
 
