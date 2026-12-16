@@ -676,3 +676,55 @@ private final class AmneziaPremiumImporter {
         }
     }
 }
+
+
+extension TunnelsListTableViewController {
+    func presentAmneziaPremiumKeyPrompt() {
+        guard let tunnelsManager = tunnelsManager else { return }
+        let alert = UIAlertController(title: "Amnezia Premium", message: "Вставь ключ подписки vpn://", preferredStyle: .alert)
+        alert.addTextField { textField in
+            textField.placeholder = "vpn://..."
+            textField.autocapitalizationType = .none
+            textField.autocorrectionType = .no
+            textField.spellCheckingType = .no
+            textField.font = UIFont.systemFont(ofSize: 13)
+            if let paste = UIPasteboard.general.string, paste.hasPrefix("vpn://") {
+                textField.text = paste
+            }
+        }
+        let addAction = UIAlertAction(title: "Добавить", style: .default) { [weak self, weak alert] _ in
+            guard let self = self,
+                  let key = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !key.isEmpty else { return }
+            let progress = UIAlertController(title: "Amnezia Premium", message: "Получаю конфигурацию…", preferredStyle: .alert)
+            self.present(progress, animated: true)
+            AmneziaPremiumImporter.fetchTunnelConfiguration(from: key) { result in
+                progress.dismiss(animated: true) {
+                    switch result {
+                    case .success(let tunnelConfiguration):
+                        tunnelsManager.add(tunnelConfiguration: tunnelConfiguration, onDemandOption: .off) { addResult in
+                            switch addResult {
+                            case .success(let tunnel):
+                                tunnelsManager.startActivation(of: tunnel)
+                            case .failure(let error):
+                                let text = error.alertText
+                                self.showAmneziaPremiumError(text.title + ": " + text.message)
+                            }
+                        }
+                    case .failure(let error):
+                        self.showAmneziaPremiumError(error.localizedDescription)
+                    }
+                }
+            }
+        }
+        alert.addAction(addAction)
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    func showAmneziaPremiumError(_ message: String) {
+        let alert = UIAlertController(title: "Amnezia Premium", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
+    }
+}
